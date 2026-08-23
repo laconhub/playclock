@@ -1,0 +1,58 @@
+# playclock
+
+> A dependency-free Go package that reconstructs, on the server, whether a
+> client is still playing audio the server streamed to it — and where in the
+> stream it is.
+
+A server streaming synthesized speech knows only when it sent each chunk and how
+long that chunk plays; it never observes the client's speaker. Estimating the
+end as `startedAt + sum(durations)` is wrong, because audio is generated while it
+plays: a chunk produced more slowly than the previous one takes to play leaves
+the client silent, and every such stall shifts everything after it, so the error
+accumulates. playclock advances a cursor as `max(cursor, chunk.SentAt) +
+chunk.Duration`, which reproduces the stalls instead of ignoring them.
+
+Import path: github.com/laconhub/playclock
+License: Apache-2.0
+Go: 1.25+
+Dependencies: none
+
+## Core API
+
+- `New(opts ...Option) *Timeline` — create a timeline.
+- `(*Timeline).Append(sentAt time.Time, d time.Duration)` — record a chunk in order; a zero sentAt defaults to now.
+- `(*Timeline).Insert(c Chunk)` — record a chunk by explicit index, for out-of-order producers; a repeated index replaces the earlier chunk.
+- `(*Timeline).State() State` / `StateAt(at time.Time) State` — playback at now / at an instant.
+- `(*Timeline).EndsAt() time.Time` — reconstructed end, excluding the tail buffer; zero when no playable audio.
+- `(*Timeline).Gaps() []Gap` — stalls where the client ran dry; a fresh slice each call.
+- `(*Timeline).Stats() Stats` — summary.
+- `(*Timeline).Reset()` — clear for a new stream; index numbering restarts.
+- `(*Timeline).Len() int` — chunks recorded.
+
+## Types
+
+- `Chunk{Index int, SentAt time.Time, Duration time.Duration}` — non-positive Duration means the chunk occupies no audible time and is ignored.
+- `State{IsPlaying bool, Chunk *Chunk, Offset, Remaining time.Duration}` plus `HasPosition() bool`.
+- `Gap{AfterIndex int, StartedAt time.Time, Duration time.Duration}` plus `EndedAt() time.Time`.
+- `Stats{Chunks int, Audio time.Duration, Gaps int, GapTime time.Duration, StartedAt, EndsAt time.Time}` plus `Elapsed() time.Duration`.
+
+## Options
+
+- `WithTailBuffer(d)` — default `DefaultTailBuffer` (800ms). Extends the timeline forward only, covering transit plus client decode and playback buffering. Non-positive disables it.
+- `WithNowFunc(f)` — inject a clock for tests.
+
+## Behavioural notes for code generation
+
+- `IsPlaying` means "the stream has not finished", not "sound is audible right now". It stays true across a stall and through the tail buffer.
+- `IsPlaying` true with `Chunk == nil` is normal: the instant fell in a stall, or inside the tail buffer. Always check `HasPosition()` before using a position; branching on `IsPlaying` alone will resume utterances that already completed.
+- Intervals are half-open. An instant exactly on a boundary belongs to what follows; `EndsAt()` is the first instant that is no longer playing.
+- `Remaining` counts stalls still to come, not just audio.
+- Instants before the first chunk's send time report nothing playing.
+- `Timeline` is safe for concurrent use; no returned value aliases internal state.
+- The tail buffer never extends backwards, because the server's estimate errs early and never late.
+
+## Files
+
+- README.md — English documentation
+- README.zh-CN.md — Chinese documentation
+- examples/bargein — naive vs reconstructed end, barge-in position, stall report
